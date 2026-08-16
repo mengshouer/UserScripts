@@ -22,5 +22,6 @@ export const zhTranslations: LocaleData = {
     downloadFailed: "下载失败 ({count} 张)，点击定位",
     downloadSuccess: "下载成功",
     downloadError: "下载失败",
+    fieldMissing: "无法获取 {fields}，文件名可能不完整",
   },
 };

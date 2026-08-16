@@ -22,5 +22,6 @@ export const enTranslations: LocaleData = {
     downloadFailed: "Download failed ({count} images), click to locate",
     downloadSuccess: "Download successful",
     downloadError: "Download failed",
+    fieldMissing: "Cannot resolve {fields}, filename may be incomplete",
   },
 };

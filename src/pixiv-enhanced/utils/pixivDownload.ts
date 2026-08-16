@@ -12,6 +12,21 @@ export interface DownloadResult {
 }
 
 /**
+ * 检查关键字段是否为空，返回缺失字段列表
+ */
+function checkMissingFields(artworkInfo: PixivArtworkInfo): string[] {
+  const fields: [string, string][] = [
+    ["ArtworkId", artworkInfo.artworkId],
+    ["AuthorId", artworkInfo.authorId],
+  ];
+  const missing = fields.filter(([, v]) => !v).map(([k]) => k);
+  if (missing.length > 0) {
+    console.warn(`[Pixiv Downloader] Fields unresolved: ${missing.join(", ")}`);
+  }
+  return missing;
+}
+
+/**
  * 下载单张图片
  */
 export async function downloadSingleImage(
@@ -19,12 +34,18 @@ export async function downloadSingleImage(
   artworkInfo: PixivArtworkInfo,
   settings: PixivDownloaderSettings,
   showSuccessMessage: boolean = true,
+  skipFieldWarning: boolean = false,
 ): Promise<void> {
   try {
-    // 生成文件名
+    if (!skipFieldWarning) {
+      const missing = checkMissingFields(artworkInfo);
+      if (missing.length > 0) {
+        message.warning(i18n.t("ui.fieldMissing", { fields: missing.join(", ") }));
+      }
+    }
+
     const filename = generatePixivFileName(settings.fileName, artworkInfo, imageInfo.pageIndex);
 
-    // 下载文件
     await gmDownloadFile(imageInfo.originalUrl, `${filename}.${imageInfo.extension}`, {
       headers: { Referer: "https://www.pixiv.net/" },
     });
@@ -52,7 +73,12 @@ export async function downloadAllImages(
   const total = imageUrls.length;
   const result: DownloadResult = { success: 0, failed: [] };
 
-  // 添加批量下载守卫，确保整个下载过程中页面离开会被阻止
+  // 批量下载前统一校验一次
+  const missing = checkMissingFields(artworkInfo);
+  if (missing.length > 0) {
+    message.warning(i18n.t("ui.fieldMissing", { fields: missing.join(", ") }));
+  }
+
   downloadGuard.add();
 
   try {
@@ -67,7 +93,7 @@ export async function downloadAllImages(
 
       // 下载图片
       try {
-        await downloadSingleImage(imageInfo, artworkInfo, settings, false);
+        await downloadSingleImage(imageInfo, artworkInfo, settings, false, true);
         result.success++;
       } catch (error) {
         result.failed.push({ pageIndex: imageInfo.pageIndex, error });
