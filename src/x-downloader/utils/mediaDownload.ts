@@ -8,15 +8,14 @@ import {
   message,
 } from "../../shared";
 import type { DownloaderSettings } from "../types";
-import { IMAGE_SELECTOR, VIDEO_SELECTOR } from "./selectors";
 import { extractVideoUrl } from "./videoUtils";
 import { handleDownloadError } from "./downloadError";
+import { DIALOG_SELECTOR } from "./selectors";
 import {
   findTweetContainer,
-  getDownloadableImages,
-  getDownloadableVideos,
-  getTweetIdFromElement,
-  getUserIdFromTweetContainer,
+  getTweetIdentity,
+  getTweetMedia,
+  isInsideQuoteTweet,
 } from "./tweetDom";
 
 interface DownloadMediaResult {
@@ -60,20 +59,7 @@ interface VideoMediaDownloadOptions {
 interface TweetMediaDownloadOptions {
   tweetContainer: HTMLElement;
   settings: DownloaderSettings;
-}
-
-/**
- * 查找第一个 A 标签父元素
- */
-function findFirstAnchor(node: HTMLElement): HTMLAnchorElement | null {
-  let current: HTMLElement | null = node;
-  for (let i = 0; i < 20 && current; i++) {
-    current = current.parentElement;
-    if (current?.tagName.toLowerCase() === "a") {
-      return current as HTMLAnchorElement;
-    }
-  }
-  return null;
+  media?: ReturnType<typeof getTweetMedia>;
 }
 
 export async function downloadImageMedia({
@@ -86,24 +72,22 @@ export async function downloadImageMedia({
   skipFieldWarning = false,
 }: ImageMediaDownloadOptions & { skipFieldWarning?: boolean }): Promise<DownloadMediaResult> {
   try {
+    const container = findTweetContainer(targetImage);
+    if ((tweetContainer && container !== tweetContainer) || isInsideQuoteTweet(targetImage)) {
+      return { success: false };
+    }
     const { picname, ext } = extractFileInfo(targetImage.src);
-
-    // 提取 userid 和 tid：优先从 tweet 容器 DOM 中获取（和视频路径一致），URL 解析作为补充
-    const container = tweetContainer || findTweetContainer(targetImage);
-    let userid: string | undefined;
-    let tid: string | undefined;
+    const identity = container && getTweetIdentity(container);
+    let userid = identity?.username;
+    let tid = identity?.tweetId;
     let picno = "1";
 
-    if (container) {
-      userid = getUserIdFromTweetContainer(container);
-      tid = getTweetIdFromElement(container, userid);
-    }
-
     // 从 URL 中解析 picno，同时作为 userid/tid 的 fallback
-    const firstA = findFirstAnchor(targetImage);
-    const parseSource = window.location.href.includes("photo")
-      ? window.location.href
-      : firstA?.href || "";
+    const firstA = targetImage.closest("a");
+    const parseSource =
+      (!container || container.matches(DIALOG_SELECTOR)) && window.location.href.includes("/photo/")
+        ? window.location.href
+        : firstA?.href || "";
     if (parseSource) {
       const urlInfo = extractUrlInfo(parseSource);
       if (!userid || userid === "unknown") userid = urlInfo.userid;
@@ -163,8 +147,7 @@ export async function downloadVideoMedia({
   showSuccessMessage = true,
 }: VideoMediaDownloadOptions): Promise<DownloadMediaResult> {
   try {
-    const username = getUserIdFromTweetContainer(tweetContainer);
-    const tweetId = getTweetIdFromElement(tweetContainer, username);
+    const { username, tweetId } = getTweetIdentity(tweetContainer);
     const hasSrc = src && src.startsWith("https://video.twimg.com");
 
     // 没有 src 且 tweetId 缺失：技术上无法获取视频 URL，必须阻断
@@ -212,27 +195,26 @@ export async function downloadVideoMedia({
 export async function downloadTweetMedia({
   tweetContainer,
   settings,
+  media = getTweetMedia(tweetContainer),
 }: TweetMediaDownloadOptions): Promise<boolean> {
+  const { images, videos } = media;
   const url = window.location.href;
 
   // 灯箱模式：容器内会混入右侧对话列中其他推文的媒体，
   // 按 URL 段判断当前展示的媒体类型，只下载当前展示的媒体
-  if (tweetContainer.nodeName !== "ARTICLE") {
+  if (tweetContainer.matches(DIALOG_SELECTOR)) {
     if (url.includes("/photo/")) {
-      return await downloadLightboxImage(tweetContainer, settings);
+      return await downloadLightboxImage(tweetContainer, settings, [...images, ...videos]);
     }
     if (url.includes("/video/")) {
-      return await downloadLightboxVideo(tweetContainer, settings);
+      const result = await downloadVideoMedia({ src: videos[0]?.src, tweetContainer, settings });
+      return result.success;
     }
   }
-
-  const images = getDownloadableImages(tweetContainer);
 
   if (images.length > 0) {
     return await downloadTweetImages(images, tweetContainer, settings);
   }
-
-  const videos = getDownloadableVideos(tweetContainer);
 
   if (videos.length > 0) {
     return await downloadTweetVideo(tweetContainer, videos, settings);
@@ -244,21 +226,11 @@ export async function downloadTweetMedia({
 /**
  * 在灯箱容器中定位当前展示的图片或 gif 视频：
  * gif 在 X 中用 <video loop> 渲染，需要同时查图片和视频。
- * 取灯箱内（article 之外）视口可见面积最大的媒体元素。
+ * 只比较属于灯箱本身的媒体，不计入侧栏推文。
  */
 function findLightboxDisplayedImage(
-  tweetContainer: HTMLElement,
+  candidates: (HTMLImageElement | HTMLVideoElement)[],
 ): HTMLImageElement | HTMLVideoElement | undefined {
-  const imgCandidates = Array.from(
-    tweetContainer.querySelectorAll<HTMLImageElement>(IMAGE_SELECTOR),
-  ).filter((img) => !img.closest("article"));
-
-  const videoCandidates = Array.from(
-    tweetContainer.querySelectorAll<HTMLVideoElement>(VIDEO_SELECTOR),
-  ).filter((video) => !video.closest("article"));
-
-  const candidates = [...imgCandidates, ...videoCandidates];
-
   let best: HTMLImageElement | HTMLVideoElement | undefined;
   let bestArea = 0;
   for (const media of candidates) {
@@ -278,11 +250,12 @@ function findLightboxDisplayedImage(
 async function downloadLightboxImage(
   tweetContainer: HTMLElement,
   settings: DownloaderSettings,
+  candidates: (HTMLImageElement | HTMLVideoElement)[],
 ): Promise<boolean> {
   const photoMatch = window.location.href.match(/\/photo\/(\d+)/);
   const photoIndex = photoMatch && photoMatch[1] ? parseInt(photoMatch[1]) - 1 : 0;
 
-  const targetMedia = findLightboxDisplayedImage(tweetContainer);
+  const targetMedia = findLightboxDisplayedImage(candidates);
   if (!targetMedia) {
     message.error(i18n.t("messages.imageDownloadFailed"));
     return false;
@@ -309,25 +282,6 @@ async function downloadLightboxImage(
   return downloaded.success;
 }
 
-async function downloadLightboxVideo(
-  tweetContainer: HTMLElement,
-  settings: DownloaderSettings,
-): Promise<boolean> {
-  // 灯箱大视频不在 article 内；找不到时传 undefined，由 downloadVideoMedia 走 API 解析
-  const video = Array.from(tweetContainer.querySelectorAll<HTMLVideoElement>(VIDEO_SELECTOR)).find(
-    (v) => !v.closest("article"),
-  );
-
-  const downloaded = await downloadVideoMedia({
-    src: video?.src,
-    tweetContainer,
-    settings,
-    showSuccessMessage: true,
-  });
-
-  return downloaded.success;
-}
-
 async function downloadTweetImages(
   images: HTMLImageElement[],
   tweetContainer: HTMLElement,
@@ -335,8 +289,7 @@ async function downloadTweetImages(
 ): Promise<boolean> {
   // 批量下载前统一校验一次，避免每张图都弹 warning
   let hasFieldWarning = false;
-  const userid = getUserIdFromTweetContainer(tweetContainer);
-  const tid = getTweetIdFromElement(tweetContainer, userid);
+  const { username: userid, tweetId: tid } = getTweetIdentity(tweetContainer);
   const missing = checkMissingFields({ Userid: userid, Tid: tid }, window.location.href);
   if (missing.length > 0) {
     message.warning(i18n.t("messages.fieldMissing", { fields: missing.join(", ") }));

@@ -1,10 +1,12 @@
 import { getFollowState, subscribeFollowState } from "./followState";
+import { TWEET_SELECTOR } from "./selectors";
 import {
-  TWEET_SELECTOR,
-  LIKE_BUTTON_SELECTOR,
-  UNLIKE_BUTTON_SELECTOR,
-  USER_NAME_SELECTOR,
-} from "./selectors";
+  findTweetAuthor,
+  getLikeClick,
+  getTweetIdentity,
+  getTweetLikeState,
+  isCurrentTweet,
+} from "./tweetDom";
 import { SETTINGS_CHANGE_EVENT, i18n } from "../../shared";
 import { settingsHook } from "../hooks/useDownloaderSettings";
 
@@ -12,7 +14,8 @@ const BADGE_CLASS = "x-downloader-follow-badge";
 const STYLE_ID = "x-downloader-follow-badge-style";
 const RESERVED_ROUTE_NAMES = new Set(["home", "i", "explore", "notifications", "messages"]);
 const badgesByUser = new Map<string, Set<HTMLElement>>();
-const processedUserNameElements = new WeakSet<HTMLElement>();
+const tweetBadges = new WeakMap<HTMLElement, HTMLElement>();
+const alertTimers = new WeakMap<HTMLElement, number[]>();
 
 let unsubscribeFollowState: (() => void) | undefined;
 let initialized = false;
@@ -130,6 +133,7 @@ const updateBadge = (badge: HTMLElement, screenName: string): void => {
     badge.hidden = true;
     badge.textContent = "";
     badge.removeAttribute("aria-label");
+    badge.removeAttribute("title");
     delete badge.dataset.followState;
     return;
   }
@@ -146,43 +150,20 @@ const updateBadge = (badge: HTMLElement, screenName: string): void => {
   badge.setAttribute("aria-label", badge.title);
 };
 
-export const setTweetFollowBadgeLikeAlert = (tweetElement: HTMLElement, liked: boolean): void => {
-  const badge = tweetElement.querySelector<HTMLElement>(`${USER_NAME_SELECTOR} .${BADGE_CLASS}`);
-
-  if (!badge) {
-    return;
-  }
-
-  if (liked) {
-    badge.dataset.likeAlert = "true";
-    return;
-  }
-
-  delete badge.dataset.likeAlert;
-};
-
-const updateLikeAlertAfterDomChange = (
+export const setTweetFollowBadgeLikeAlert = (
   tweetElement: HTMLElement,
-  action: "like" | "unlike",
+  tweetId: string,
+  liked: boolean,
 ): void => {
-  const isLiked = Boolean(tweetElement.querySelector(UNLIKE_BUTTON_SELECTOR));
-
-  if (action === "like") {
-    if (isLiked) {
-      setTweetFollowBadgeLikeAlert(tweetElement, true);
-    }
-    return;
-  }
-
-  if (!isLiked || tweetElement.querySelector(LIKE_BUTTON_SELECTOR)) {
-    setTweetFollowBadgeLikeAlert(tweetElement, false);
-  }
+  const badge = tweetBadges.get(tweetElement);
+  if (!badge || badge.dataset.tweetId !== tweetId || !isCurrentTweet(tweetElement, tweetId)) return;
+  if (liked) badge.dataset.likeAlert = "true";
+  else delete badge.dataset.likeAlert;
 };
 
-const scheduleLikeAlertUpdate = (tweetElement: HTMLElement, action: "like" | "unlike"): void => {
-  [100, 500, 1200].forEach((delayMs) => {
-    window.setTimeout(() => updateLikeAlertAfterDomChange(tweetElement, action), delayMs);
-  });
+const clearAlertTimers = (tweet: HTMLElement): void => {
+  alertTimers.get(tweet)?.forEach((timer) => window.clearTimeout(timer));
+  alertTimers.delete(tweet);
 };
 
 const updateBadgesForUser = (screenName: string): void => {
@@ -211,37 +192,35 @@ const refreshAllBadgeLabels = (): void => {
   badgesByUser.forEach((_, screenName) => updateBadgesForUser(screenName));
 };
 
-const removeExistingBadge = (userNameElement: HTMLElement): void => {
-  const badge = userNameElement.querySelector<HTMLElement>(`.${BADGE_CLASS}`);
-
-  if (!badge) {
-    return;
-  }
-
+export const removeTweetFollowBadge = (tweet: HTMLElement): void => {
+  clearAlertTimers(tweet);
+  const badge = tweetBadges.get(tweet);
+  if (!badge) return;
   unregisterBadge(badge.dataset.screenName, badge);
   badge.remove();
+  tweetBadges.delete(tweet);
 };
 
 const handleDocumentClick = (event: MouseEvent): void => {
-  const target = event.target;
-  if (!(target instanceof Element)) {
-    return;
-  }
+  const click = getLikeClick(event.target);
+  if (!click || !tweetBadges.has(click.container)) return;
+  const { container, state } = click;
+  const { tweetId } = getTweetIdentity(container);
+  if (!tweetId) return;
 
-  const button = target.closest<HTMLButtonElement>(
-    `${LIKE_BUTTON_SELECTOR}, ${UNLIKE_BUTTON_SELECTOR}`,
+  clearAlertTimers(container);
+  // 按钮可能在异步渲染后才反映点击结果，只在同一条推文上确认状态变化。
+  const timers = [100, 500, 1200].map((delay) =>
+    window.setTimeout(() => {
+      if (!isCurrentTweet(container, tweetId)) return;
+      const current = getTweetLikeState(container).state;
+      if (current !== "unknown" && current !== state) {
+        setTweetFollowBadgeLikeAlert(container, tweetId, current === "liked");
+        clearAlertTimers(container);
+      }
+    }, delay),
   );
-  if (!button) {
-    return;
-  }
-
-  const tweetElement = button.closest<HTMLElement>(TWEET_SELECTOR);
-  if (!tweetElement) {
-    return;
-  }
-
-  const action = button.getAttribute("data-testid") === "unlike" ? "unlike" : "like";
-  scheduleLikeAlertUpdate(tweetElement, action);
+  alertTimers.set(container, timers);
 };
 
 export const initializeFollowBadgeSystem = (): void => {
@@ -262,58 +241,37 @@ export const initializeFollowBadgeSystem = (): void => {
   document.addEventListener("click", handleDocumentClick, true);
 
   window.addEventListener(SETTINGS_CHANGE_EVENT, () => {
-    if (!shouldShowFollowBadge()) {
-      document.querySelectorAll<HTMLElement>(`.${BADGE_CLASS}`).forEach((badge) => badge.remove());
-      badgesByUser.clear();
-      return;
-    }
-
-    document
-      .querySelectorAll<HTMLElement>(TWEET_SELECTOR)
-      .forEach((tweet) => setupFollowBadgeForTweet(tweet));
+    document.querySelectorAll<HTMLElement>(TWEET_SELECTOR).forEach(setupFollowBadgeForTweet);
   });
 };
 
-export const setupFollowBadgeForTweet = (tweetElement: HTMLElement): void => {
-  const userNameElement = tweetElement.querySelector<HTMLElement>(USER_NAME_SELECTOR);
-
-  if (!userNameElement) {
+export const setupFollowBadgeForTweet = (tweet: HTMLElement): void => {
+  const author = shouldShowFollowBadge() && findTweetAuthor(tweet);
+  const screenName = author && getScreenNameFromUserNameElement(author);
+  if (!author || !screenName) {
+    removeTweetFollowBadge(tweet);
     return;
   }
 
-  const existingBadge = userNameElement.querySelector<HTMLElement>(`.${BADGE_CLASS}`);
-
-  if (processedUserNameElements.has(userNameElement) && existingBadge) {
+  const normalized = normalizeScreenName(screenName);
+  const { tweetId } = getTweetIdentity(tweet);
+  const current = tweetBadges.get(tweet);
+  if (
+    current?.parentElement === author &&
+    current.dataset.screenName === normalized &&
+    current.dataset.tweetId === tweetId &&
+    badgesByUser.get(normalized)?.has(current)
+  ) {
     return;
   }
 
-  if (!shouldShowFollowBadge()) {
-    removeExistingBadge(userNameElement);
-    return;
-  }
-
-  const screenName = getScreenNameFromUserNameElement(userNameElement);
-
-  if (!screenName) {
-    removeExistingBadge(userNameElement);
-    return;
-  }
-
-  let badge = existingBadge;
-  const normalizedScreenName = normalizeScreenName(screenName);
-
-  if (!badge) {
-    badge = document.createElement("span");
-    badge.className = BADGE_CLASS;
-    userNameElement.appendChild(badge);
-  }
-
-  if (badge.dataset.screenName !== normalizedScreenName) {
-    unregisterBadge(badge.dataset.screenName, badge);
-    badge.dataset.screenName = normalizedScreenName;
-    registerBadge(normalizedScreenName, badge);
-  }
-
+  removeTweetFollowBadge(tweet);
+  const badge = document.createElement("span");
+  badge.className = BADGE_CLASS;
+  badge.dataset.screenName = normalized;
+  if (tweetId) badge.dataset.tweetId = tweetId;
+  tweetBadges.set(tweet, badge);
+  registerBadge(normalized, badge);
   updateBadge(badge, screenName);
-  processedUserNameElements.add(userNameElement);
+  author.appendChild(badge);
 };

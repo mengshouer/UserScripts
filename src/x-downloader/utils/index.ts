@@ -1,15 +1,6 @@
 import type { DownloaderSettings } from "../types";
 export { handleDownloadError } from "./downloadError";
-export {
-  findTweetContainer,
-  getDownloadableImages,
-  getDownloadableVideos,
-  getTweetIdFromElement,
-  getUserIdFromTweetContainer,
-  isInsideQuoteTweet,
-  tweetHasDownloadableImages,
-  tweetHasDownloadableVideos,
-} from "./tweetDom";
+export { getTweetIdentity } from "./tweetDom";
 export { extractVideoUrl, findVideoContainer, findVideoPlayerContainer } from "./videoUtils";
 export { likeTweet } from "./likeUtils";
 

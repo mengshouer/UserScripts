@@ -1,19 +1,13 @@
-import { useState, useEffect } from "preact/hooks";
+import { useState } from "preact/hooks";
 import { useDownloaderSettings } from "../hooks/useDownloaderSettings";
 import { styled, i18n, message } from "../../shared";
-import {
-  tweetHasDownloadableImages,
-  tweetHasDownloadableVideos,
-  getDownloadableImages,
-  getDownloadableVideos,
-  getTweetIdFromElement,
-  getUserIdFromTweetContainer,
-  likeTweet,
-} from "../utils";
+import { getTweetIdentity, likeTweet } from "../utils";
 import { downloadTweetMedia } from "../utils/mediaDownload";
 
 interface UniversalDownloadButtonProps {
   tweetContainer: HTMLElement;
+  mediaType: "image" | "video";
+  count: number;
 }
 
 const InlineButton = styled("button")`
@@ -46,82 +40,21 @@ const DownloadIcon = styled("svg")`
   fill: currentColor;
 `;
 
-export function UniversalDownloadButton({ tweetContainer }: UniversalDownloadButtonProps) {
+export function UniversalDownloadButton({
+  tweetContainer,
+  mediaType,
+  count,
+}: UniversalDownloadButtonProps) {
   const { settings } = useDownloaderSettings();
   const [isDownloading, setIsDownloading] = useState(false);
-  const [mediaType, setMediaType] = useState<"image" | "video" | "none">("none");
-  const url = window.location.href;
-
-  useEffect(() => {
-    let timeoutId: ReturnType<typeof setTimeout> | null = null;
-
-    const detectMediaType = () => {
-      if (tweetHasDownloadableImages(tweetContainer)) {
-        setMediaType("image");
-        return;
-      }
-
-      if (tweetHasDownloadableVideos(tweetContainer)) {
-        setMediaType("video");
-        return;
-      }
-
-      setMediaType("none");
-    };
-
-    const debouncedDetectMediaType = () => {
-      if (timeoutId !== null) {
-        clearTimeout(timeoutId);
-      }
-      timeoutId = setTimeout(detectMediaType, 100);
-    };
-
-    // 初始检测
-    detectMediaType();
-
-    // 监听DOM变化，以防媒体是懒加载的
-    const observer = new MutationObserver(debouncedDetectMediaType);
-    observer.observe(tweetContainer, {
-      childList: true,
-      subtree: true,
-      attributes: false,
-      characterData: false,
-    });
-
-    return () => {
-      observer.disconnect();
-      if (timeoutId !== null) {
-        clearTimeout(timeoutId);
-      }
-    };
-  }, [tweetContainer]);
-
-  // 如果没有媒体或者设置禁用了显示按钮，不显示
-  if (mediaType === "none" || !settings.showUniversalDownloadButton) {
-    return null;
-  }
+  if (!settings.showUniversalDownloadButton) return null;
 
   const getTitle = () => {
     if (isDownloading) return i18n.t("ui.downloading");
-
-    // 获取可下载的媒体数量
-    let imageCount = getDownloadableImages(tweetContainer).length;
-    let videoCount = getDownloadableVideos(tweetContainer).length;
-
-    // 预览模式下，始终显示单个媒体
-    if (["/photo/", "/video/"].some((segment) => url.includes(segment))) {
-      imageCount = 1;
-      videoCount = 1;
-    }
-
     if (mediaType === "image") {
-      return imageCount > 1
-        ? i18n.t("ui.downloadImages", { count: imageCount })
-        : i18n.t("ui.downloadImage");
+      return count > 1 ? i18n.t("ui.downloadImages", { count }) : i18n.t("ui.downloadImage");
     }
-    return videoCount > 1
-      ? i18n.t("ui.downloadVideos", { count: videoCount })
-      : i18n.t("ui.downloadVideo");
+    return count > 1 ? i18n.t("ui.downloadVideos", { count }) : i18n.t("ui.downloadVideo");
   };
 
   const handleDownload = async (e: MouseEvent) => {
@@ -131,18 +64,12 @@ export function UniversalDownloadButton({ tweetContainer }: UniversalDownloadBut
     setIsDownloading(true);
 
     try {
-      const downloaded = await downloadTweetMedia({
-        tweetContainer,
-        settings,
-      });
-      if (downloaded && settings.autoLikeOnDownload) {
-        const username = getUserIdFromTweetContainer(tweetContainer);
-        const tweetId = getTweetIdFromElement(tweetContainer, username);
-        if (tweetId) {
-          const likeResult = await likeTweet(tweetContainer, tweetId);
-          if (!likeResult.success && likeResult.message) {
-            message.error(likeResult.message);
-          }
+      const { tweetId } = getTweetIdentity(tweetContainer);
+      const downloaded = await downloadTweetMedia({ tweetContainer, settings });
+      if (downloaded && settings.autoLikeOnDownload && tweetId) {
+        const likeResult = await likeTweet(tweetContainer, tweetId);
+        if (!likeResult.success && likeResult.message) {
+          message.error(likeResult.message);
         }
       }
     } finally {

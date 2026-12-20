@@ -3,7 +3,7 @@ import { getCookie } from "../../shared/utils/cookie";
 import { settingsHook } from "../hooks/useDownloaderSettings";
 import { subscribeFavoriteTweetResponse } from "./favoriteTweetResponse";
 import { setTweetFollowBadgeLikeAlert } from "./followBadge";
-import { LIKE_BUTTON_SELECTOR, UNLIKE_BUTTON_SELECTOR } from "./selectors";
+import { getTweetLikeState, isCurrentTweet } from "./tweetDom";
 
 const LIKE_RESPONSE_TIMEOUT_MS = 8000;
 const TWITTER_API_ENDPOINT = "https://x.com/i/api/graphql/lI07N6Otwv1PhnEgXILM7A/FavoriteTweet";
@@ -47,6 +47,10 @@ export async function likeTweet(
   tweetId: string,
 ): Promise<LikeTweetResult> {
   try {
+    // 下载完成前时间线可能已复用原节点，不能按新内容执行点赞或回退。
+    if (!/^\d+$/.test(tweetId) || (tweetContainer && !isCurrentTweet(tweetContainer, tweetId))) {
+      return { success: false };
+    }
     if (!tweetContainer) {
       return await fallbackLikeViaApi(tweetId, {
         fallbackMessage: i18n.t("messages.likeButtonNotFound"),
@@ -55,13 +59,17 @@ export async function likeTweet(
 
     const domResult = await tryLikeViaDom(tweetContainer, tweetId);
 
-    if (!domResult.success && domResult.canUseApiFallback) {
+    if (
+      !domResult.success &&
+      domResult.canUseApiFallback &&
+      isCurrentTweet(tweetContainer, tweetId)
+    ) {
       const fallbackResult = await fallbackLikeViaApi(tweetId, {
         fallbackMessage: domResult.message,
       });
 
       if (fallbackResult.likedThisSession) {
-        setTweetFollowBadgeLikeAlert(tweetContainer, true);
+        setTweetFollowBadgeLikeAlert(tweetContainer, tweetId, true);
       }
 
       return fallbackResult;
@@ -78,21 +86,14 @@ async function tryLikeViaDom(
   tweetContainer: HTMLElement,
   tweetId: string,
 ): Promise<LikeTweetResult> {
-  const unlikeButton = tweetContainer.querySelector(
-    UNLIKE_BUTTON_SELECTOR,
-  ) as HTMLButtonElement | null;
+  const { button: likeButton, state, missing } = getTweetLikeState(tweetContainer);
+  if (state === "liked") return { success: true };
 
-  if (unlikeButton) {
-    return { success: true };
-  }
-
-  const likeButton = tweetContainer.querySelector(LIKE_BUTTON_SELECTOR) as HTMLButtonElement | null;
-
-  if (!likeButton) {
+  if (!likeButton || state !== "unliked") {
     return {
       success: false,
       message: i18n.t("messages.likeButtonNotFound"),
-      canUseApiFallback: true,
+      canUseApiFallback: missing,
     };
   }
 
@@ -111,19 +112,18 @@ async function tryLikeViaDom(
 
   const likeResult = await pendingFavoriteTweet.promise;
 
-  // 没拿到明确失败结论时（超时 / 找不到按钮），按钮已变成 unlike 就说明点赞其实成功了。
-  // 点击前已确认过没有 unlike 按钮，所以这里的成功必然发生在本次会话。
-  // 少这一步会对已点赞的推文再发一次 API 请求，白白抬高账号风控风险。
+  // 超时后只能用原帖自己的按钮确认结果。
   const confirmedResult: LikeTweetResult =
     !likeResult.success &&
     likeResult.canUseApiFallback &&
-    tweetContainer.querySelector(UNLIKE_BUTTON_SELECTOR)
+    isCurrentTweet(tweetContainer, tweetId) &&
+    getTweetLikeState(tweetContainer).state === "liked"
       ? { success: true, likedThisSession: true }
       : likeResult;
 
   if (confirmedResult.success) {
     if (confirmedResult.likedThisSession) {
-      setTweetFollowBadgeLikeAlert(tweetContainer, true);
+      setTweetFollowBadgeLikeAlert(tweetContainer, tweetId, true);
       message.info(i18n.t("messages.likeSuccess"));
     } else {
       message.info(i18n.t("messages.tweetAlreadyLiked"));

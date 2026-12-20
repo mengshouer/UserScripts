@@ -2,13 +2,12 @@ import { i18n, message } from "../../shared";
 import { settingsHook } from "../hooks/useDownloaderSettings";
 import { subscribeFavoriteTweetResponse } from "./favoriteTweetResponse";
 import { downloadTweetMedia } from "./mediaDownload";
-import { LIKE_BUTTON_SELECTOR, UNLIKE_BUTTON_SELECTOR } from "./selectors";
 import {
-  findTweetContainer,
-  getTweetIdFromElement,
-  getUserIdFromTweetContainer,
-  tweetHasDownloadableImages,
-  tweetHasDownloadableVideos,
+  getLikeClick,
+  getTweetIdentity,
+  getTweetLikeState,
+  getTweetMedia,
+  isCurrentTweet,
 } from "./tweetDom";
 
 // 点赞响应确认窗口。下载不等待它，它只决定「多久之后判定为没收到响应」，
@@ -31,24 +30,6 @@ const buildTweetUrl = (tweetId: string, username: string | undefined): string =>
   username
     ? `https://x.com/${username}/status/${tweetId}`
     : `https://x.com/i/web/status/${tweetId}`;
-
-/**
- * 没观测到响应时改用按钮状态复核：只有能正面看到「仍未点赞」才提示。
- * 容器已被 timeline 虚拟化回收、或按钮压根找不到时一律返回 false——
- * 观测不到不等于点赞失败，此时闭嘴比误报更可取。
- */
-const isStillUnliked = (tweetContainer: HTMLElement): boolean => {
-  if (!tweetContainer.isConnected) {
-    return false;
-  }
-
-  // 先查 unlike：灯箱容器里可能混有其他推文的 like 按钮，已点赞的证据优先
-  if (tweetContainer.querySelector(UNLIKE_BUTTON_SELECTOR)) {
-    return false;
-  }
-
-  return Boolean(tweetContainer.querySelector(LIKE_BUTTON_SELECTOR));
-};
 
 /**
  * 监听该推文的 FavoriteTweet 响应，仅在响应异常或迟迟收不到响应时提示。
@@ -102,7 +83,10 @@ const watchLikeResult = (
     }
 
     // 超时只说明我们没观测到响应，按钮状态才是本地事实
-    if (!isStillUnliked(tweetContainer)) {
+    if (
+      !isCurrentTweet(tweetContainer, tweetId) ||
+      getTweetLikeState(tweetContainer).state !== "unliked"
+    ) {
       return;
     }
 
@@ -125,21 +109,13 @@ const watchLikeResult = (
   });
 };
 
-const maybeDownloadAfterManualLike = (
-  tweetContainer: HTMLElement,
-  likeButton: HTMLElement,
-): void => {
-  // 预检查：无可下载媒体时不产生任何动作，避免对纯文本推文误报
-  const hasMedia =
-    tweetHasDownloadableImages(tweetContainer) || tweetHasDownloadableVideos(tweetContainer);
-  if (!hasMedia) {
-    return;
-  }
+const maybeDownloadAfterManualLike = (tweetContainer: HTMLElement): void => {
+  const media = getTweetMedia(tweetContainer);
+  if (!media.images.length && !media.videos.length) return;
 
   // tweetId 是可选增强：用于去重去噪与警告里的推文链接。
   // 解析失败时（例如没有 status 链接的推广推文）降级处理，但下载照常进行。
-  const tweetId = getTweetIdFromElement(likeButton);
-  const username = tweetId ? getUserIdFromTweetContainer(tweetContainer) : undefined;
+  const { tweetId, username } = getTweetIdentity(tweetContainer);
 
   if (tweetId) {
     if (activeManualLikeTweetIds.has(tweetId)) {
@@ -159,6 +135,7 @@ const maybeDownloadAfterManualLike = (
     try {
       await downloadTweetMedia({
         tweetContainer,
+        media,
         settings: settingsHook.signal.value,
       });
     } catch (error) {
@@ -185,23 +162,8 @@ const handleDocumentClick = (event: MouseEvent): void => {
     return;
   }
 
-  const target = event.target;
-  if (!(target instanceof Element)) {
-    return;
-  }
-
-  const likeButton = target.closest<HTMLButtonElement>(LIKE_BUTTON_SELECTOR);
-  if (!likeButton) {
-    return;
-  }
-
-  // findTweetContainer 兼容 timeline 的 article 与 photo 灯箱的 dialog 容器
-  const tweetContainer = findTweetContainer(likeButton);
-  if (!tweetContainer) {
-    return;
-  }
-
-  maybeDownloadAfterManualLike(tweetContainer, likeButton);
+  const click = getLikeClick(event.target);
+  if (click?.state === "unliked") maybeDownloadAfterManualLike(click.container);
 };
 
 export const initializeManualLikeDownload = (): void => {

@@ -5,9 +5,10 @@ import { getButtonPositionStyle, likeTweet } from "../utils";
 import { useDownloaderSettings } from "../hooks/useDownloaderSettings";
 import { DownloadButton } from "./DownloadButton";
 import { downloadVideoMedia } from "../utils/mediaDownload";
+import { findTweetContainer, isInsideQuoteTweet } from "../utils/tweetDom";
 
 interface VideoDownloadButtonProps {
-  src: string | undefined;
+  video: HTMLVideoElement;
   tweetContainer: HTMLElement;
 }
 
@@ -53,7 +54,7 @@ export const handleVideoDownload = async ({
   }
 };
 
-export function VideoDownloadButton({ src, tweetContainer }: VideoDownloadButtonProps) {
+export function VideoDownloadButton({ video, tweetContainer }: VideoDownloadButtonProps) {
   const { settings } = useDownloaderSettings();
   const [isDownloading, setIsDownloading] = useState(false);
 
@@ -66,9 +67,10 @@ export function VideoDownloadButton({ src, tweetContainer }: VideoDownloadButton
     <DownloadButton
       isDownloading={isDownloading}
       onClick={async (_, isShiftPressed) => {
+        if (findTweetContainer(video) !== tweetContainer || isInsideQuoteTweet(video)) return;
         await handleVideoDownload({
           setIsDownloading,
-          src,
+          src: video.src,
           tweetContainer,
           settings,
           isShiftPressed,
